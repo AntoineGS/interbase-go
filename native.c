@@ -37,6 +37,9 @@
 #define IB_CHARSET_WIN1250 51
 #define IB_CHARSET_WIN1252 53
 #define IB_CHARSET_UTF8 59
+/* CS_DYNAMIC: the server describes some parameters, such as LIKE against a
+ * BLOB, in the attachment's own character set. */
+#define IB_CHARSET_DYNAMIC 127
 
 #if defined(__GNUC__) || defined(__clang__)
 #define IB_MAYBE_UNUSED __attribute__((__unused__))
@@ -2285,6 +2288,9 @@ static int ib_set_varying(XSQLVAR *variable, const char *value, size_t length,
 		(described_type == SQL_TEXT || described_type == SQL_VARYING));
 	target_charset = binary ? 1 :
 		(preserve_described ? ib_text_charset(variable) : connection_charset);
+	if (target_charset == IB_CHARSET_DYNAMIC) {
+		target_charset = connection_charset;
+	}
 	converted = ib_convert_charset(value, length, source_charset, target_charset,
 		&converted_length, error);
 	if (converted == NULL) {

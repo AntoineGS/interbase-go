@@ -768,6 +768,64 @@ static void test_text_binding_converts_to_described_charset(void)
 	ib_free_sqlda(cursor.input);
 }
 
+/* LIKE, CONTAINING and STARTING WITH against a BLOB describe their parameter
+ * with the dynamic character set (127): the attachment's own charset. */
+static void test_text_binding_to_dynamic_charset_uses_connection_charset(void)
+{
+	static const struct {
+		short connection_charset;
+		const char *value;
+		size_t length;
+		const char *want;
+		size_t want_length;
+	} cases[] = {
+		{0, "caf\xe9%", 5U, "caf\xe9%", 5U}, /* NONE: bytes are bound unchanged. */
+		{IB_CHARSET_UTF8, "caf\xc3\xa9%", 6U, "caf\xc3\xa9%", 6U},
+		{IB_CHARSET_WIN1252, "caf\xc3\xa9%", 6U, "caf\xe9%", 5U}
+	};
+	size_t index;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		ib_cursor cursor;
+		ib_connection connection;
+		ib_bindings *bindings;
+		unsigned short varying_length;
+		char *error;
+
+		memset(&connection, 0, sizeof(connection));
+		connection.charset = cases[index].connection_charset;
+		connection.dialect = SQL_DIALECT_V5;
+		memset(&cursor, 0, sizeof(cursor));
+		cursor.connection = &connection;
+		cursor.input = ib_alloc_sqlda(1);
+		require_condition(cursor.input != NULL, "dynamic charset input SQLDA allocation failed");
+		cursor.input->sqld = 1;
+		cursor.input->sqlvar[0].sqltype = SQL_VARYING | 1;
+		cursor.input->sqlvar[0].sqlsubtype = 127; /* InterBase CS_DYNAMIC. */
+		cursor.input->sqlvar[0].sqllen = 80;
+		error = NULL;
+		bindings = ib_bindings_new(1, &error);
+		require_condition(bindings != NULL && error == NULL,
+			"dynamic charset binding allocation failed");
+		require_success(ib_bindings_set_string(bindings, 0, cases[index].value,
+			cases[index].length, &error), error, "dynamic charset string setup failed");
+		require_success(ib_bind_input(&cursor, bindings, &error), error,
+			"dynamic charset string binding failed");
+		require_condition(cursor.input->sqlvar[0].sqltype == (SQL_VARYING | 1) &&
+			cursor.input->sqlvar[0].sqlsubtype == 127 &&
+			cursor.input->sqlvar[0].sqllen == 80,
+			"dynamic charset binding discarded the described metadata");
+		memcpy(&varying_length, cursor.input->sqlvar[0].sqldata,
+			sizeof(varying_length));
+		require_condition(varying_length == cases[index].want_length &&
+			memcmp(cursor.input->sqlvar[0].sqldata + sizeof(varying_length),
+				cases[index].want, cases[index].want_length) == 0,
+			"dynamic charset binding did not use the connection charset");
+		ib_bindings_free(bindings);
+		ib_free_sqlda(cursor.input);
+	}
+}
+
 static void test_binding_converts_to_described_charset_capacity(void)
 {
 	static const char utf8[] =
@@ -1715,6 +1773,7 @@ int main(void)
 	test_exact_scaled_integer_binding();
 	test_temporal_binding_target_validation();
 	test_text_binding_converts_to_described_charset();
+	test_text_binding_to_dynamic_charset_uses_connection_charset();
 	test_binding_converts_to_described_charset_capacity();
 	test_charset_conversion_handles_a_multibyte_chunk_boundary();
 	test_win1252_conversion_rejects_undefined_bytes();

@@ -204,3 +204,71 @@ CREATE TABLE GO_ASCII_NEGATIVE (
 		t.Fatal("ASCII accepted non-representable stored value")
 	}
 }
+
+// LIKE, CONTAINING and STARTING WITH against a BLOB describe their parameter
+// in the dynamic character set (127). A NONE attachment binds the argument
+// bytes unchanged, for text and binary BLOB operands alike.
+func TestCharsetDynamicParameterBindsAgainstBlobs(t *testing.T) {
+	fixture, cfg, cleanup := createFixture(t, 3, `
+		CREATE TABLE BLOB_MATCH (
+			ID INTEGER NOT NULL PRIMARY KEY,
+			TEXT_BODY BLOB SUB_TYPE 1 CHARACTER SET NONE,
+			BINARY_BODY BLOB SUB_TYPE 0);
+	`)
+	db := openDatabase(t, cleanup, fixture.ConnectionString(), cfg.User, cfg.Password, "NONE", 3,
+		interbase.TransactionOptions{})
+	ctx := readContext(t)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin seed: %v", err)
+	}
+	defer tx.Rollback()
+	for id, body := range []string{"caf\xe9 au lait", "plain tea", "caf\xe9 noir"} {
+		result, err := tx.ExecContext(ctx, "INSERT INTO BLOB_MATCH (ID, TEXT_BODY, BINARY_BODY) VALUES (?, ?, ?)",
+			int64(id+1), body, []byte(body))
+		if err != nil {
+			t.Fatalf("seed row %d: %v", id+1, err)
+		}
+		requireRowsAffected(t, result, 1)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit seed: %v", err)
+	}
+	for _, column := range []string{"TEXT_BODY", "BINARY_BODY"} {
+		for _, test := range []struct {
+			predicate, argument string
+			want                []int64
+		}{
+			{"LIKE ?", "caf\xe9%", []int64{1, 3}},
+			{"NOT LIKE ?", "%\xe9%", []int64{2}},
+			{"CONTAINING ?", "AU LAIT", []int64{1}},
+			{"STARTING WITH ?", "plain", []int64{2}},
+		} {
+			query := "SELECT ID FROM BLOB_MATCH WHERE " + column + " " + test.predicate + " ORDER BY ID"
+			rows, err := db.QueryContext(ctx, query, test.argument)
+			if err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			var got []int64
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					t.Fatalf("%s: scan: %v", query, err)
+				}
+				got = append(got, id)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			rows.Close()
+			if len(got) != len(test.want) {
+				t.Fatalf("%s %q = %v, want %v", query, test.argument, got, test.want)
+			}
+			for i := range got {
+				if got[i] != test.want[i] {
+					t.Fatalf("%s %q = %v, want %v", query, test.argument, got, test.want)
+				}
+			}
+		}
+	}
+}
