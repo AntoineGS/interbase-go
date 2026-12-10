@@ -10459,8 +10459,9 @@ int ib_cursor_column(const ib_cursor *cursor, size_t index,
 			view->length = character_count == 0U ? converted_length : source_length;
 		} else {
 			view->bytes = variable->sqldata;
-			if (text_charset == 1 && character_count != 0U) {
-				/* OCTETS widths count bytes; arbitrary byte sequences are valid. */
+			if ((text_charset == 0 || text_charset == 1) && character_count != 0U) {
+				/* NONE and OCTETS widths count bytes; arbitrary byte sequences
+				 * are valid, as for VARCHAR. */
 				source_length = character_count;
 			} else if (character_count != 0U &&
 				ib_utf8_checked_prefix_length(variable->sqldata, source_length,

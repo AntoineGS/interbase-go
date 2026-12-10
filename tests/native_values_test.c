@@ -285,6 +285,46 @@ static void test_unattributed_utf8_text_preserves_literal_spaces(void)
 	ib_free_sqlda(cursor.output);
 }
 
+static void test_none_fixed_text_keeps_non_utf8_bytes(void)
+{
+	/* Windows-1252 bytes in a CHAR(6) CHARACTER SET NONE column: 0xA0 and
+	 * 0xE9 are not valid UTF-8, and NONE widths count bytes. */
+	static const char legacy_value[] = {
+		'A', 'B', (char) 0xa0, '1', (char) 0xe9, ' '
+	};
+	ib_connection connection;
+	ib_cursor cursor;
+	ib_value_view view;
+	char *error = NULL;
+
+	memset(&connection, 0, sizeof(connection));
+	connection.charset = 0; /* NONE attachment. */
+	memset(&cursor, 0, sizeof(cursor));
+	cursor.connection = &connection;
+	cursor.output = ib_alloc_sqlda(1);
+	require_condition(cursor.output != NULL, "NONE output SQLDA allocation failed");
+	cursor.output->sqld = 1;
+	cursor.output->sqlvar[0].sqltype = SQL_TEXT | 1;
+	cursor.output->sqlvar[0].sqlsubtype = 0;
+	cursor.output->sqlvar[0].sqllen = (short) sizeof(legacy_value);
+	cursor.metadata = (ib_column_metadata *) calloc(1U, sizeof(*cursor.metadata));
+	require_condition(cursor.metadata != NULL, "NONE metadata allocation failed");
+	cursor.metadata[0].length = (int) sizeof(legacy_value);
+	cursor.metadata[0].has_length = 1;
+	require_success(ib_allocate_output(&cursor, &error), error,
+		"NONE output allocation failed");
+	memcpy(cursor.output->sqlvar[0].sqldata, legacy_value, sizeof(legacy_value));
+	cursor.fetched = 1;
+	require_success(ib_cursor_column(&cursor, 0, &view, &error), error,
+		"known-width NONE CHAR with non-UTF8 bytes was rejected");
+	require_condition(view.kind == IB_VALUE_STRING &&
+		view.length == sizeof(legacy_value) &&
+		memcmp(view.bytes, legacy_value, sizeof(legacy_value)) == 0,
+		"known-width NONE CHAR bytes or padding changed");
+	free(cursor.metadata);
+	ib_free_sqlda(cursor.output);
+}
+
 static void test_attributed_fixed_text_width_evidence(void)
 {
 	static const char known_text[] = "AA                  ";
@@ -1766,6 +1806,7 @@ int main(void)
 	test_column_decoding();
 	test_utf8_fixed_text_and_scaled_float_decoding();
 	test_unattributed_utf8_text_preserves_literal_spaces();
+	test_none_fixed_text_keeps_non_utf8_bytes();
 	test_attributed_fixed_text_width_evidence();
 	test_fixed_text_multibyte_conversion_and_invalid_width();
 	test_fixed_text_output_is_space_initialized();
